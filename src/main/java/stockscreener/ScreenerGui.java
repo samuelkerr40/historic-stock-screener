@@ -19,6 +19,10 @@ public class ScreenerGui extends JFrame {
 
     private final JSpinner years = new JSpinner(new SpinnerNumberModel(5, 2, 20, 1));
     private final JTextField roicMin = new JTextField("35", 6), roicMax = new JTextField("90", 6);
+    private final JComboBox<Object> plan = new JComboBox<>();
+    private final JTextField perMinute = new JTextField("5", 5), perDay = new JTextField("25", 5);
+    private final JSpinner usedToday = new JSpinner(new SpinnerNumberModel(0, 0, 1_000_000, 1));
+    private static final String CUSTOM = "Custom...";
     private final JSpinner maxSymbols = new JSpinner(new SpinnerNumberModel(10, 1, 10000, 1));
 
     private final DefaultTableModel metricModel = new DefaultTableModel(
@@ -41,6 +45,11 @@ public class ScreenerGui extends JFrame {
         }
         setDefaultCloseOperation(EXIT_ON_CLOSE);
 
+        RateLimit.PRESETS.forEach(plan::addItem);
+        plan.addItem(CUSTOM);
+        plan.addActionListener(e -> applyPlan());
+        applyPlan();
+
         // defaults, same as the original Interface.java
         addMetric("returnOnCapitalEmployed", "4", "", "3", "1");
         addMetric("freeCashFlowYield", "4", "", "3", "1");
@@ -61,6 +70,8 @@ public class ScreenerGui extends JFrame {
                 row("P/E min", peMin, "max", peMax, "Market cap ($B) min", capMin, "max", capMax, "Sector", sector),
                 row("Or screen these tickers only (comma-separated, skips the pre-filter)", manualTickers)));
         top.add(section("2. Screen (Alpha Vantage)",
+                row("Plan", plan, "Calls/min", perMinute, "Calls/day (empty = no cap)", perDay,
+                        "Used today", usedToday),
                 row("Years of data", years, "ROIC min (%)", roicMin, "max (%)", roicMax,
                         "Max symbols to screen", maxSymbols),
                 metricsPanel()));
@@ -87,7 +98,7 @@ public class ScreenerGui extends JFrame {
         setLayout(new BorderLayout());
         add(north, BorderLayout.NORTH);
         add(new JScrollPane(log), BorderLayout.CENTER);
-        setSize(820, 720);
+        setSize(860, 780);
         setLocationRelativeTo(null);
     }
 
@@ -158,11 +169,19 @@ public class ScreenerGui extends JFrame {
             symbols = symbols.subList(0, cfg.maxSymbols);
         }
 
+        out.accept(cfg.planSummary);
         List<String> passed = new ArrayList<>();
         int n = 0;
         for (String symbol : symbols) {
             if (worker.isCancelled()) {
                 return;
+            }
+            Integer left = cfg.screener.callsRemainingToday();
+            if (left != null && left < cfg.screener.maxCallsPerSymbol()) {
+                out.accept("Stopping: " + left + " calls left today, and a symbol can need up to "
+                        + cfg.screener.maxCallsPerSymbol() + ".");
+                out.accept("Not screened: " + symbols.subList(n, symbols.size()));
+                break;
             }
             n++;
             final String label = "Screening " + symbol + " (" + n + "/" + symbols.size() + ")";
@@ -197,6 +216,7 @@ public class ScreenerGui extends JFrame {
         Screener screener;
         List<String> tickers = new ArrayList<>();
         int maxSymbols;
+        String planSummary;
     }
 
     private Config readConfig() {
@@ -251,10 +271,39 @@ public class ScreenerGui extends JFrame {
             params.add(row);
         }
 
-        c.screener = new Screener(av, yearsTotal,
+        RateLimit rate = readPlan();
+        int used = (Integer) usedToday.getValue();
+        c.screener = new Screener(av, rate, used, yearsTotal,
                 rMax == null ? null : rMax / 100.0, rMin == null ? null : rMin / 100.0, params);
+        c.planSummary = "Plan: " + rate.perMinute + " calls/min (one call every "
+                + String.format("%.1f", rate.minIntervalMs() / 1000.0) + "s), "
+                + (rate.perDay == null ? "no daily cap" : rate.perDay + "/day, " + used + " already used")
+                + ". A symbol can use up to " + c.screener.maxCallsPerSymbol() + " calls.";
         c.maxSymbols = (Integer) maxSymbols.getValue();
         return c;
+    }
+
+    /** Presets fill in and lock the limit boxes; Custom unlocks them. */
+    private void applyPlan() {
+        Object sel = plan.getSelectedItem();
+        boolean custom = !(sel instanceof RateLimit);
+        if (!custom) {
+            RateLimit r = (RateLimit) sel;
+            perMinute.setText(String.valueOf(r.perMinute));
+            perDay.setText(r.perDay == null ? "" : String.valueOf(r.perDay));
+        }
+        perMinute.setEditable(custom);
+        perDay.setEditable(custom);
+    }
+
+    private RateLimit readPlan() {
+        try {
+            int perMin = Integer.parseInt(perMinute.getText().trim());
+            String d = perDay.getText().trim();
+            return new RateLimit("plan", perMin, d.isEmpty() ? null : Integer.valueOf(d));
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Calls/min and calls/day must be whole numbers (calls/day may be empty).");
+        }
     }
 
     private static Double dbl(JTextField f, String name) {

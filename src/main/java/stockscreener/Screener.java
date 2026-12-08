@@ -63,16 +63,27 @@ public class Screener {
     private final List<Object[]> param;
     private final String apiKey;
     private final HttpHandler http;
-    private long minCallIntervalMs = 1100;   // Alpha Vantage free keys are rate limited
+    private final long minCallIntervalMs;
+    private final Integer dailyLimit;          // null = no daily cap
+    private int callsMade;                     // includes calls already used today
     private long lastCall = 0;
 
-    public Screener(String apiKey, int yearsInTotal, Double rociMax, Double rociMin, List<Object[]> param) {
-        this(apiKey, yearsInTotal, rociMax, rociMin, param, new HttpHandler());
+    /**
+     * @param rate             the user's Alpha Vantage plan
+     * @param callsAlreadyUsed calls already spent today outside this run (counts toward the daily cap)
+     */
+    public Screener(String apiKey, RateLimit rate, int callsAlreadyUsed,
+                    int yearsInTotal, Double rociMax, Double rociMin, List<Object[]> param) {
+        this(apiKey, rate, callsAlreadyUsed, yearsInTotal, rociMax, rociMin, param, new HttpHandler());
     }
 
     /** Lets tests swap in a fake HTTP layer. */
-    Screener(String apiKey, int yearsInTotal, Double rociMax, Double rociMin, List<Object[]> param, HttpHandler http) {
+    Screener(String apiKey, RateLimit rate, int callsAlreadyUsed,
+             int yearsInTotal, Double rociMax, Double rociMin, List<Object[]> param, HttpHandler http) {
         this.apiKey = apiKey;
+        this.minCallIntervalMs = rate.minIntervalMs();
+        this.dailyLimit = rate.perDay;
+        this.callsMade = Math.max(0, callsAlreadyUsed);
         this.yearsInTotal = yearsInTotal;
         this.rociMax = rociMax;
         this.rociMin = rociMin;
@@ -80,9 +91,24 @@ public class Screener {
         this.http = http;
     }
 
-    void setMinCallIntervalMs(long ms) {
-        this.minCallIntervalMs = ms;
+    /** Calls left today under the plan, or null if the plan has no daily cap. */
+    public Integer callsRemainingToday() {
+        return dailyLimit == null ? null : Math.max(0, dailyLimit - callsMade);
     }
+
+    /** Worst case number of API calls one symbol can use with the current metrics. */
+    public int maxCallsPerSymbol() {
+        int calls = 2;                         // INCOME_STATEMENT + BALANCE_SHEET
+        boolean eps = false, fcf = false;
+        for (Object[] metric : param) {
+            if (metric != null && metric.length > 0 && metric[0] != null) {
+                eps |= metric[0].toString().equals("eps");
+                fcf |= metric[0].toString().equals("freeCashFlowYield");
+            }
+        }
+        return calls + (eps ? 1 : 0) + (fcf ? 2 : 0);   // EARNINGS; CASH_FLOW + TIME_SERIES_MONTHLY
+    }
+
 
     /**
      * Returns the symbol if it passes every check, or FAILED if it does not meet the criteria.
@@ -381,8 +407,11 @@ public class Screener {
         return root;
     }
 
-    /** Keeps calls at least minCallIntervalMs apart. */
+    /** Enforces the plan: stops at the daily cap, and keeps calls far enough apart for the per-minute cap. */
     private synchronized void throttle() {
+        if (dailyLimit != null && callsMade >= dailyLimit) {
+            throw new ApiLimitException("Daily limit of " + dailyLimit + " calls reached.");
+        }
         long wait = lastCall + minCallIntervalMs - System.currentTimeMillis();
         if (wait > 0) {
             try {
@@ -393,6 +422,7 @@ public class Screener {
             }
         }
         lastCall = System.currentTimeMillis();
+        callsMade++;
     }
 
     /** Annual reports for one function, fetched once per symbol. */

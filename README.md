@@ -19,8 +19,14 @@ Paste them into the window, or set `BUSINESSQUANT_API_KEY` / `ALPHAVANTAGE_API_K
 as environment variables to have them pre-filled. Keys are never stored or written to disk.
 **Never commit keys to this repo.**
 
-The free Alpha Vantage tier allows about 25 calls/day. A symbol costs 2-5 calls, so use
-*Max symbols to screen*, or enter tickers manually. The run stops cleanly when the quota is hit.
+Pick your Alpha Vantage **Plan** in the window (Free, Premium tiers, or Custom). The app then:
+- spaces calls so the per-minute limit is never exceeded (Free = one call every 12 s),
+- stops before a symbol if the remaining daily calls can't finish it (a symbol uses 2-5 calls),
+- stops cleanly if Alpha Vantage reports the quota is used up.
+
+Use *Used today* if you already spent calls today; the counter resets when the app restarts.
+Use *Custom* to type your own calls/min and calls/day (leave calls/day empty for no daily cap).
+Plan numbers are in `RateLimit.java`; check alphavantage.co/premium, as tiers change.
 
 ## Metric table
 
